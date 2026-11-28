@@ -1051,6 +1051,8 @@
 					../uae_cpu,
 					../Unix,
 					../slirp,
+					../../../cxmon/src,
+					../../../cxmon/src/disass,
 				);
 				INFOPLIST_FILE = "$(SRCROOT)/Info.plist";
 				INSTALL_PATH = "$(HOME)/Applications";
@@ -1066,6 +1068,7 @@
 					"-lmpfr",
 				);
 				"OTHER_LDFLAGS[arch=x86_64]" = (
+					"$(SRCROOT)/../../../build-cxmon/libcxmon.a",
 					"-luae_cpu_x86_64",
 					"-lSDL2",
 					"-Wl,-no_pie",
@@ -1138,6 +1141,8 @@
 					../uae_cpu,
 					../Unix,
 					../slirp,
+					../../../cxmon/src,
+					../../../cxmon/src/disass,
 				);
 				INFOPLIST_FILE = "$(SRCROOT)/Info.plist";
 				INSTALL_PATH = "$(HOME)/Applications";
@@ -1152,6 +1157,7 @@
 					"-lmpfr",
 				);
 				"OTHER_LDFLAGS[arch=x86_64]" = (
+					"$(SRCROOT)/../../../build-cxmon/libcxmon.a",
 					"-luae_cpu_x86_64",
 					"-lSDL2",
 					"-Wl,-no_pie",

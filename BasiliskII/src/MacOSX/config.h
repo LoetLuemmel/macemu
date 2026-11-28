@@ -29,7 +29,7 @@
 /* #undef ENABLE_GTK */
 
 /* Define if using "mon". */
-/* #undef ENABLE_MON */
+#define ENABLE_MON 1
 
 /* Define if using native 68k mode. */
 /* #undef ENABLE_NATIVE_M68K */

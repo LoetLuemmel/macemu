@@ -164,6 +164,7 @@ void mon_error(const char *s)
 
 static bool was_aborted;
 static struct sigaction my_sa;
+static struct sigaction saved_sa;	// the host's SIGINT action, restored on exit
 
 #ifdef __BEOS__
 static void handle_abort(int sig, void *arg, vregs *r)
@@ -185,13 +186,14 @@ static void init_abort()
 	my_sa.sa_handler = handle_abort;
 #endif
 	my_sa.sa_flags = 0;
-	sigaction(SIGINT, &my_sa, NULL);
+	sigaction(SIGINT, &my_sa, &saved_sa);
 }
 
 static void exit_abort()
 {
-	my_sa.sa_handler = SIG_DFL;
-	sigaction(SIGINT, &my_sa, NULL);
+	// Restore whatever SIGINT did before mon was entered. Resetting to SIG_DFL
+	// made the host's next Ctrl-C (Basilisk II: "enter mon") kill the process.
+	sigaction(SIGINT, &saved_sa, NULL);
 }
 
 bool mon_aborted()

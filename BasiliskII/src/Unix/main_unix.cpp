@@ -1104,6 +1104,12 @@ static void sigint_handler(...)
 	VideoQuitFullScreen();
 	const char *arg[4] = {"mon", "-m", "-r", NULL};
 	mon(3, arg);
+	// BASILISK_MON_CONTINUE=1: leaving mon with "x" resumes the emulator
+	// instead of quitting it, so SIGINT becomes a "break in" (set break points,
+	// inspect memory) rather than a hard stop of the guest.
+	const char *cont = getenv("BASILISK_MON_CONTINUE");
+	if (cont && cont[0] == '1')
+		return;
 	QuitEmulator();
 }
 #endif
