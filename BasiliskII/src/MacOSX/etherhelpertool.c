@@ -40,6 +40,8 @@
 #include <fcntl.h>
 
 #include <strings.h>
+#include <stdlib.h>
+#include <pthread.h>
 
 #include <Carbon/Carbon.h>
 
@@ -113,122 +115,100 @@ int main(int argc, char **argv)
 	return ret;
 }
 
-static int main_loop(int sd, int use_bpf)
-{
-	fd_set readSet;
-	char *outgoing, *incoming;
-	unsigned short *out_len;
-	unsigned short *in_len;
-	int in_index, out_index;
-	u_int blen = 0;
-	int ret;
-	int fret = 0;
-	struct bpf_hdr *hdr;
-	int pkt_len;
-	int frame_len;
-	int pad;
-        char c = 0;
+/*
+ * The two directions run in two threads (AppleBridge, 2026-12-04).
+ *
+ * This loop used to serve both in one select() loop and wrote each incoming
+ * packet to the emulator with a BLOCKING write(0). The emulator's side of the
+ * socketpair is read by a receive thread that takes one packet, raises the
+ * Ethernet interrupt and then waits until the emulated CPU acknowledges it --
+ * and the emulated CPU sends with a blocking write() of its own. Under a bulk
+ * transfer from the guest both buffers filled: the CPU thread blocked writing
+ * to us, so it never acknowledged the interrupt, so the receive thread stopped
+ * reading, so our write(0) blocked, so we stopped reading the CPU's packets.
+ * SheepShaver froze for good at ~0 % CPU in write() from AO_transmit_packet
+ * during a 748 KB transfer; a BPF on a busy LAN keeps the inbound buffer full.
+ *
+ * With one thread per direction the emulator's outgoing packets are always
+ * drained, whatever the inbound direction is waiting for, so the CPU thread
+ * can no longer block for good, and the cycle cannot close.
+ */
 
-	if (use_bpf) {
-                if (ioctl(sd, BIOCGBLEN, &blen) < 0) {
-			fprintf(stderr, 
-				"%s: ioctl() failed.\n",
-				exec_name);
-                        return -1;
-                }
-        } else {
-                blen = 4096;
-        }
+struct loop_args {
+	int sd;
+	int use_bpf;
+	u_int blen;
+};
+
+/* read exactly len bytes; 1 on success, 0 on EOF, -1 on error */
+static int read_full(int fd, void *buf, size_t len)
+{
+	unsigned char *p = buf;
+
+	while (len > 0) {
+		ssize_t r = read(fd, p, len);
+
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
+			return -1;
+		}
+		if (r == 0)
+			return 0;
+		p += r;
+		len -= r;
+	}
+	return 1;
+}
+
+/* write exactly len bytes; 0 on success, -1 on error */
+static int write_full(int fd, const void *buf, size_t len)
+{
+	const unsigned char *p = buf;
+
+	while (len > 0) {
+		ssize_t r = write(fd, p, len);
+
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
+			return -1;
+		}
+		p += r;
+		len -= r;
+	}
+	return 0;
+}
+
+/* Network -> emulator. Runs in its own thread; on failure it ends the
+ * process, as the single loop did by returning from main_loop. */
+static void *net_to_emu(void *arg)
+{
+	struct loop_args *a = arg;
+	int sd = a->sd;
+	u_int blen = a->blen;
+	char *incoming;
+	unsigned short *in_len;
+	struct bpf_hdr *hdr;
+	int ret, pkt_len, frame_len, pad;
+	int fret = 0;
 
 	incoming = malloc(blen);
 	if (incoming == NULL) {
-		fprintf(stderr, 
-			"%s: malloc() failed.\n",
-			exec_name);
-		return -2;
+		fprintf(stderr, "%s: malloc() failed.\n", exec_name);
+		fret = -2;
+		goto out;
 	}
 
-	outgoing = malloc(blen);
-	if (outgoing == NULL) {
-		free(outgoing);
-		fprintf(stderr, 
-			"%s: malloc() failed.\n",
-			exec_name);
-		return -3;
-	}
-
-	in_index = 0;
-	out_index = 0;
-
-	out_len = (unsigned short *)outgoing;
-
-        /* Let our parent know we are ready for business. */
-        write(0, &c, 1);
-
-	while (1) {
-		int i;
-		FD_ZERO(&readSet);
-		FD_SET(0, &readSet);
-		FD_SET(sd, &readSet);
-
-		ret = select(sd + 1, &readSet, NULL, NULL, NULL);
-		if (ret < 0) {
-			fprintf(stderr, 
-				"%s: select() failed.\n",
-				exec_name);
-			fret = -4;
-			break;
-		}
-
-		if (FD_ISSET(0, &readSet)) {
-			if (out_index < 2) {
-				ret = read(0, outgoing + out_index, 2-out_index);
-			} else {
-				ret = read(0, outgoing + out_index, *out_len - out_index + 2);
-			}
-
-			if (ret < 1) {
-				if(ret < 0) {
-					fprintf(stderr, 
-						"%s: read() failed.\n",
-						exec_name);
-				}
-				fret = -5;
-				break;
-			}
-
-			out_index += ret;
-			if (out_index > 1) {
-				if ((*out_len + 2) > blen) {
-					fret = -6;
-					break;
-				}
-
-				if (out_index == (*out_len + 2)) {
-					ret = write(sd, out_len + 1, *out_len);
-					if (ret != *out_len) {
-						fprintf(stderr, 
-							"%s: write() failed.\n",
-							exec_name);
-						fret = -7;
-						break;
-					}
-					out_index = 0;
-				}
-			}
-
-		}
-
-		if (use_bpf && FD_ISSET(sd, &readSet)) {
-			int i;
-
+	for (;;) {
+		if (a->use_bpf) {
 			ret = read(sd, incoming, blen);
 			if (ret < 1) {
-				if(ret < 0) {
-					fprintf(stderr, 
-						"%s: read() failed %d.\n",
+				if (ret < 0 && errno == EINTR)
+					continue;
+				if (ret < 0)
+					fprintf(stderr, "%s: read() failed %d.\n",
 						exec_name, errno);
-				}
 				fret = -8;
 				break;
 			}
@@ -246,16 +226,15 @@ static int main_loop(int sd, int use_bpf)
 				}
 				*in_len = pkt_len;
 
-				if (write(0, in_len, pkt_len + 2) < (pkt_len + 2)) {
-                                        fret = -10;
-                                        break;
-                                }
-
-				if ((frame_len & 0x03) == 0) {
-					pad = 0;
-				} else {
-					pad = 4 - (frame_len & 0x03);
+				if (write_full(0, in_len, pkt_len + 2) != 0) {
+					fret = -10;
+					break;
 				}
+
+				if ((frame_len & 0x03) == 0)
+					pad = 0;
+				else
+					pad = 4 - (frame_len & 0x03);
 
 				ret -= (frame_len + pad);
 				hdr = (struct bpf_hdr *)((unsigned char *)hdr + frame_len + pad);
@@ -263,42 +242,115 @@ static int main_loop(int sd, int use_bpf)
 			} while (ret > 0);
 
 			if (fret != 0) {
-				fprintf(stderr, 
-					"%s: fret == %d.\n",
-					exec_name, fret);
+				fprintf(stderr, "%s: fret == %d.\n", exec_name, fret);
 				break;
 			}
-		}
-
-		if (!use_bpf && FD_ISSET(sd, &readSet)) {
+		} else {
 			in_len = (unsigned short *)incoming;
 
-			pkt_len = read(sd, in_len + 1, blen-2);
+			pkt_len = read(sd, in_len + 1, blen - 2);
+			if (pkt_len < 0 && errno == EINTR)
+				continue;
 			if (pkt_len < 14) {
-				fprintf(stderr, 
-					"%s: read() returned %d.\n",
+				fprintf(stderr, "%s: read() returned %d.\n",
 					exec_name, pkt_len);
 				fret = -8;
 				break;
 			}
 
-                        *in_len = pkt_len;
-                        if (write(0, in_len, pkt_len + 2) < (pkt_len + 2)) {
-				fprintf(stderr, 
-					"%s: write() failed\n",
-					exec_name);
-                                fret = -10;
-                                break;
-                        }
-
-                }
-
+			*in_len = pkt_len;
+			if (write_full(0, in_len, pkt_len + 2) != 0) {
+				fprintf(stderr, "%s: write() failed\n", exec_name);
+				fret = -10;
+				break;
+			}
+		}
 	}
 
 	free(incoming);
-	free(outgoing);
+out:
+	/* The other direction may be blocked in read(0); end the whole process
+	 * the way main() would have. */
+	do_exit();
+	_exit(-fret);
+	return NULL;
+}
 
+/* Emulator -> network: framed as a 2-byte length plus the packet. Runs on the
+ * calling thread; returns when the emulator closes its end. */
+static int emu_to_net(int sd, u_int blen)
+{
+	unsigned char *outgoing;
+	unsigned short len;
+	int r;
+	int fret = 0;
+
+	outgoing = malloc(blen);
+	if (outgoing == NULL) {
+		fprintf(stderr, "%s: malloc() failed.\n", exec_name);
+		return -3;
+	}
+
+	for (;;) {
+		r = read_full(0, &len, 2);
+		if (r != 1) {
+			if (r < 0)
+				fprintf(stderr, "%s: read() failed.\n", exec_name);
+			fret = -5;
+			break;
+		}
+		if ((u_int)len + 2 > blen) {
+			fret = -6;
+			break;
+		}
+		r = read_full(0, outgoing, len);
+		if (r != 1) {
+			if (r < 0)
+				fprintf(stderr, "%s: read() failed.\n", exec_name);
+			fret = -5;
+			break;
+		}
+		if (write(sd, outgoing, len) != len) {
+			fprintf(stderr, "%s: write() failed.\n", exec_name);
+			fret = -7;
+			break;
+		}
+	}
+
+	free(outgoing);
 	return fret;
+}
+
+static int main_loop(int sd, int use_bpf)
+{
+	static struct loop_args args;
+	pthread_t reader;
+	u_int blen = 0;
+	char c = 0;
+
+	if (use_bpf) {
+		if (ioctl(sd, BIOCGBLEN, &blen) < 0) {
+			fprintf(stderr, "%s: ioctl() failed.\n", exec_name);
+			return -1;
+		}
+	} else {
+		blen = 4096;
+	}
+
+	args.sd = sd;
+	args.use_bpf = use_bpf;
+	args.blen = blen;
+
+	/* Let our parent know we are ready for business -- before the reader
+	 * starts, so no packet can arrive ahead of this byte. */
+	write(0, &c, 1);
+
+	if (pthread_create(&reader, NULL, net_to_emu, &args) != 0) {
+		fprintf(stderr, "%s: pthread_create() failed.\n", exec_name);
+		return -4;
+	}
+
+	return emu_to_net(sd, blen);
 }
 
 static int retreive_auth_info(void)
