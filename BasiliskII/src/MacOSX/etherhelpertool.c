@@ -465,7 +465,24 @@ static int open_bpf(char *ifname)
 	struct ifreq ifreq;
 	u_int arg;
 
+	/* A BPF device can be open only once. Always taking /dev/bpf2 meant a
+	 * second emulator on the same Mac (Basilisk II + SheepShaver) could never
+	 * start its helper. Try bpf2 first, as before, then any free one: macOS
+	 * creates further /dev/bpfN on demand when the highest is opened.
+	 * (AppleBridge, 2026-12-03) */
 	int sd = open("/dev/bpf2", O_RDWR);
+	int n;
+
+	for (n = 0; sd < 0 && errno == EBUSY && n < 256; n++) {
+		char dev[16];
+
+		if (n == 2)
+			continue;
+		snprintf(dev, sizeof(dev), "/dev/bpf%d", n);
+		sd = open(dev, O_RDWR);
+		if (sd < 0 && errno == ENOENT)
+			break;
+	}
 
 	if (sd < 0) {
 		return -1;
