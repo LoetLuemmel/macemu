@@ -114,6 +114,23 @@ public class OverlayViewController: UIViewController {
 
 	private let hiddenInputFieldDelegate = HiddenInputFieldDelegate()
 
+	/// Apple Pencil handwriting, entered from the keyboard bar's pencil button.
+	private lazy var scribbleInputView: ScribbleInputView = {
+		let view = ScribbleInputView()
+		view.isHidden = true
+		view.didInputSDLKey = { [weak self] output in
+			self?.inputInteractionModel.handle(output)
+		}
+		view.didTapKeyboardButton = { [weak self] in
+			self?.hideScribbleInput()
+			self?.transition(to: .showingKeyboard)
+		}
+		view.didTapCloseButton = { [weak self] in
+			self?.hideScribbleInput()
+		}
+		return view
+	}()
+
 	private lazy var informationView: InformationView = {
 		let view = InformationView.withoutConstraints()
 		view.isHidden = true
@@ -170,6 +187,10 @@ public class OverlayViewController: UIViewController {
 			self?.handleWillEndHiddenInputEditing()
 		}
 
+		(hiddenInputField.inputAccessoryView as? HiddenInputFieldKeyboardAccessoryView)?.didTapScribbleButton = { [weak self] in
+			self?.showScribbleInput()
+		}
+
 		setupGestureInputView()
 
 		if state != .normal {
@@ -221,6 +242,8 @@ public class OverlayViewController: UIViewController {
 
 		view.addSubview(informationView)
 
+		view.addSubview(scribbleInputView)
+
 		view.addSubview(performanceLabel)
 
 		let informationPosition = informationView.centerYAnchor.constraint(equalTo: view.centerYAnchor)
@@ -238,6 +261,10 @@ public class OverlayViewController: UIViewController {
 			informationPosition,
 			informationView.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 8),
 			informationView.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -8),
+
+			scribbleInputView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+			scribbleInputView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+			scribbleInputView.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.7),
 
 			performanceLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
 			performanceLabel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -8),
@@ -798,6 +825,19 @@ public class OverlayViewController: UIViewController {
 		} else {
 			queuedAlertController = alertVC
 		}
+	}
+
+	private func showScribbleInput() {
+		transition(to: .normal)
+		scribbleInputView.isHidden = false
+		scribbleInputView.activate()
+		gestureInputView.ignoresDirectTouches = true
+	}
+
+	private func hideScribbleInput() {
+		scribbleInputView.deactivate()
+		scribbleInputView.isHidden = true
+		gestureInputView.ignoresDirectTouches = false
 	}
 
 	private func handleWillEndHiddenInputEditing() {

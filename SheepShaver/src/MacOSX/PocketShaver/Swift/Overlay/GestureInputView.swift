@@ -118,7 +118,18 @@ class GestureInputView: UIView {
 	
 	required init?(coder: NSCoder) { fatalError() }
 
+	/// While the handwriting strip is open the hand rests on the screen: finger and palm
+	/// touches are then ignored, and only the Apple Pencil moves and clicks the mouse.
+	var ignoresDirectTouches = false
+
+	private func palmFiltered(_ touches: Set<UITouch>) -> Set<UITouch> {
+		guard ignoresDirectTouches else { return touches }
+		return touches.filter { $0.type != .direct }
+	}
+
 	override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+		let touches = palmFiltered(touches)
+		guard !touches.isEmpty else { return }
 		if state != .editingGamepad {
 			super.touchesBegan(touches, with: event)
 		}
@@ -169,6 +180,8 @@ class GestureInputView: UIView {
 #endif
 
 	override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+		let touches = palmFiltered(touches)
+		guard !touches.isEmpty else { return }
 		super.touchesMoved(touches, with: event)
 
 #if targetEnvironment(macCatalyst)
@@ -243,6 +256,8 @@ class GestureInputView: UIView {
 	}
 
 	override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+		let touches = palmFiltered(touches)
+		guard !touches.isEmpty else { return }
 		super.touchesEnded(touches, with: event)
 
 		for touch in touches {
@@ -279,6 +294,8 @@ class GestureInputView: UIView {
 	}
 
 	override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+		let touches = palmFiltered(touches)
+		guard !touches.isEmpty else { return }
 		super.touchesCancelled(touches, with: event)
 		
 		for touch in touches {

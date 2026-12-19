@@ -23,6 +23,8 @@ struct HiddenInputFieldOutput {
 class HiddenInputFieldDelegate: NSObject, UITextFieldDelegate {
 	var didInputSDLKey: ((HiddenInputFieldOutput) -> Void)?
 	var willEndEditing: (() -> Void)?
+	/// What one input became: the layout used and how many keys went out (for the strip).
+	var didSendKeys: ((Keyboard?, Int, [String]) -> Void)?
 
 	func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
 		handleInput(string, from: textField)
@@ -32,24 +34,46 @@ class HiddenInputFieldDelegate: NSObject, UITextFieldDelegate {
 		return true
 	}
 
-	private func handleInput(_ string: String, from textField: UITextField) {
+	func handleInput(_ string: String, from textField: UITextField) {
 		guard UIDevice.deviceType != .mac else {
 			// Actual key input since will already be handle in SDL event pump in video_sdl2.cpp
 			return
 		}
 
-		// The input mode's language; some input sources report none, so fall back to the device's.
+		// The input mode's language; Scribble and some input sources report none, so fall back to the device's.
 		let keyboard = Keyboard(language: textField.textInputMode?.primaryLanguage)
 			?? Keyboard(language: Locale.preferredLanguages.first)
 
-		if let key = sdlKey(for: string, keyboard: keyboard) {
-			Task { @MainActor [weak self] in
-				self?.didInputSDLKey?(key)
+		// Scribble (Apple Pencil handwriting) and paste deliver a whole word at once, e.g.
+		// "192.168.1.10"; the soft keyboard delivers one character. Send each character as
+		// its own key press, spaced out so one key's shift release cannot overlap the next.
+		let strings: [String] = string.count > 1 ? string.map { String($0) } : [string]
+		var keys = [HiddenInputFieldOutput]()
+		var unmapped = [String]()
+		for str in strings {
+			if let key = sdlKey(for: str, keyboard: keyboard) {
+				keys.append(key)
+			} else {
+				unmapped.append(str)
 			}
-		} else {
-			print("Could not find SDLKey for \(string)")
+		}
+		didSendKeys?(keyboard, keys.count, unmapped)
+		Task { @MainActor [weak self] in
+			for (index, key) in keys.enumerated() {
+				if index == 0 {
+					self?.didInputSDLKey?(key)
+				} else {
+					DispatchQueue.main.asyncAfter(deadline: .now() + Self.keySpacing * Double(index)) { [weak self] in
+						self?.didInputSDLKey?(key)
+					}
+				}
+			}
 		}
 	}
+
+	/// Time between consecutive keys of a multi-character input. One key takes 10 ms
+	/// (down, shift up, up); the guest reads the ADB keyboard at about 60 Hz.
+	static let keySpacing: TimeInterval = 0.04
 
 	private func sdlKey(for str: String, keyboard: Keyboard?) -> HiddenInputFieldOutput? {
 		if keyboard == .de, str.count == 1, let char = str.first,
@@ -123,7 +147,8 @@ class HiddenInputFieldDelegate: NSObject, UITextFieldDelegate {
 		case "0": key = .n0
 		case " ": key = .space
 		case "\n": key = .enter
-		case "": key = .backspace
+		case "\t": key = .tab
+		case "", "\u{8}": key = .backspace   // "\u{8}": one backspace inside a longer input
 		case "+": key = .kpPlus
 		case "-": key = .minus
 		case "=": key = .equals

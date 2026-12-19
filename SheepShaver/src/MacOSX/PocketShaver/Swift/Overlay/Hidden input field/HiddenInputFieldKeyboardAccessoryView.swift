@@ -64,6 +64,19 @@ class HiddenInputFieldKeyboardAccessoryView: UIView {
 		return button
 	}()
 
+	/// Swaps the keyboard for the handwriting strip (ScribbleInputView). iPad only: Scribble
+	/// needs an Apple Pencil.
+	private lazy var scribbleButton: UIButton = {
+		let button = UIButton.withoutConstraints()
+		button.setImage(UIImage(systemName: "pencil.and.scribble"), for: .normal)
+		button.configuration = buttonConfig()
+		button.layer.cornerRadius = 8
+		button.addTarget(self, action: #selector(scribbleButtonPushed), for: .touchUpInside)
+		return button
+	}()
+
+	var didTapScribbleButton: (() -> Void)?
+
 	private lazy var rightStackView: UIStackView = {
 		let stackView = UIStackView.withoutConstraints()
 		stackView.axis = .horizontal
@@ -156,6 +169,9 @@ class HiddenInputFieldKeyboardAccessoryView: UIView {
 		leftStackView.addArrangedSubview(ctrlButton)
 		leftStackView.addArrangedSubview(shiftButton)
 
+		if UIDevice.isIPadIdiom, UIDevice.deviceType != .mac {
+			rightStackView.addArrangedSubview(scribbleButton)
+		}
 		rightStackView.addArrangedSubview(copyClipboardHostToGuestButton)
 		rightStackView.addArrangedSubview(copyClipboardGuestToHostButton)
 		rightStackView.addArrangedSubview(preferencesButton)
@@ -253,6 +269,10 @@ class HiddenInputFieldKeyboardAccessoryView: UIView {
 
 	@objc private func preferencesButtonPushed() {
 		didTapPreferencesButton()
+	}
+
+	@objc private func scribbleButtonPushed() {
+		didTapScribbleButton?()
 	}
 
 	@objc private func dismissKeyboardButtonPushed() {
