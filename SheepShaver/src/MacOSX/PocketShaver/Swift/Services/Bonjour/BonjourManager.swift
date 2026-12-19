@@ -124,6 +124,15 @@ class BonjourManager {
 			return
 		}
 
+		// A LAN tunnel (Documents/tunnel.txt) replaces the Multipeer session: the frames go
+		// to a bridge on a computer instead (BonjourManagerObjC.mm).
+		let tunnelConfig = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+			.appendingPathComponent("tunnel.txt")
+		if FileManager.default.fileExists(atPath: tunnelConfig.path) {
+			NSLog("PSTunnel: tunnel.txt present, no Multipeer session")
+			return
+		}
+
 		let session = BonjourSession(
 			discoveryInfo: [
 				"peerName" : thisDeviceName,

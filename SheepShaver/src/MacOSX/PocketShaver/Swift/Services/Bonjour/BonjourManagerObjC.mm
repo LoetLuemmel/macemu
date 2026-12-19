@@ -10,6 +10,12 @@
 #import "BonjourManagerObjCCppHeader.h"
 #import "PocketShaver-Swift-ObjCHeader.h"
 #import "UdpChecksum.h"
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <pthread.h>
+#include <errno.h>
+#include <unistd.h>
 
 #define BONJOUR_BOOT_PACKET_LENGTH 310
 #define BONJOUR_ARP_PACKET_LENGTH 42
@@ -37,7 +43,86 @@ void objc_bonjourReceiveData(NSData *data) {
 	receive_rawdata_func(rawData, length);
 }
 
+// MARK: LAN tunnel
+//
+// With Documents/tunnel.txt ("<bridge IPv4 address> <UDP port>", e.g. "192.168.1.10 9200")
+// the Bonjour LAN mode sends every Ethernet frame of the guest as one UDP datagram to a
+// bridge on a computer, which puts it on that computer's wired LAN and sends back what is
+// meant for the guest -- AppleTalk multicast included, which the Multipeer router drops.
+// A bridge for macOS: https://github.com/LoetLuemmel/AppleBridge (host/tools/pocketshaver_tunnel.py)
+// A datagram shorter than 14 bytes is a hello that tells the bridge where we are.
+
+static int tunnel_fd = -1;
+
+static void *tunnelReceiveLoop(void *) {
+	uint8 buffer[2048];
+	for (;;) {
+		ssize_t n = recv(tunnel_fd, buffer, sizeof(buffer), 0);
+		if (n < 0) {               // e.g. ECONNREFUSED while the bridge is not running
+			usleep(200000);
+			continue;
+		}
+		if (n < 14) {
+			continue;
+		}
+		@autoreleasepool {
+			objc_bonjourReceiveData([NSData dataWithBytes:buffer length:(NSUInteger)n]);
+		}
+	}
+	return NULL;
+}
+
+static void *tunnelHelloLoop(void *) {
+	for (;;) {
+		send(tunnel_fd, "PSTUN1", 6, 0);
+		sleep(5);
+	}
+	return NULL;
+}
+
+BOOL objc_tunnelActive(void) {
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
+																inDomains:NSUserDomainMask].firstObject;
+		NSString *config = [NSString stringWithContentsOfURL:[documents URLByAppendingPathComponent:@"tunnel.txt"]
+													encoding:NSUTF8StringEncoding error:nil];
+		if (config == nil) {
+			return;
+		}
+		config = [config stringByReplacingOccurrencesOfString:@":" withString:@" "];
+		NSMutableArray *parts = [NSMutableArray array];
+		for (NSString *part in [config componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) {
+			if (part.length > 0) {
+				[parts addObject:part];
+			}
+		}
+		struct sockaddr_in address = {};
+		address.sin_family = AF_INET;
+		address.sin_port = htons(parts.count > 1 ? (uint16_t)[parts[1] intValue] : 9200);
+		if (parts.count == 0 || inet_pton(AF_INET, [parts[0] UTF8String], &address.sin_addr) != 1) {
+			NSLog(@"PSTunnel: tunnel.txt unreadable: %@", config);
+			return;
+		}
+		int fd = socket(AF_INET, SOCK_DGRAM, 0);
+		if (fd < 0 || connect(fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
+			NSLog(@"PSTunnel: socket failed: %s", strerror(errno));
+			return;
+		}
+		tunnel_fd = fd;
+		pthread_t receiver, hello;
+		pthread_create(&receiver, NULL, tunnelReceiveLoop, NULL);
+		pthread_create(&hello, NULL, tunnelHelloLoop, NULL);
+		NSLog(@"PSTunnel: frames go to %@ port %d", parts[0], ntohs(address.sin_port));
+	});
+	return tunnel_fd >= 0;
+}
+
 void objc_bonjourSendData(uint8 *rawData, int length) {
+	if (objc_tunnelActive()) {
+		send(tunnel_fd, rawData, (size_t)length, 0);
+		return;
+	}
 	NSData *data = [NSData dataWithBytesNoCopy:rawData length:length freeWhenDone:NO]; // MALLOC??
 	[BonjourManagerObjCProxy sendToRouter:data];
 }
