@@ -51,20 +51,98 @@ void objc_bonjourReceiveData(NSData *data) {
 // meant for the guest -- AppleTalk multicast included, which the Multipeer router drops.
 // A bridge for macOS: https://github.com/LoetLuemmel/AppleBridge (host/tools/pocketshaver_tunnel.py)
 // A datagram shorter than 14 bytes is a hello that tells the bridge where we are.
+//
+// Resilience: the UDP socket can die under iOS (Wi-Fi change, app suspended, iPad locked);
+// every send then fails silently and nothing arrives any more. The bridge echoes each hello
+// (PSACK1, AppleBridge pocketshaver_tunnel_linux.py); when 15 s pass without any datagram
+// from it, or a send reports a network error, or the app comes back to the foreground, the
+// socket is opened again. The bridge sees the new source port as a new guest.
 
-static int tunnel_fd = -1;
+#include <atomic>
+#import <UIKit/UIKit.h>
+
+static std::atomic<int> tunnel_fd(-1);
+static int tunnel_retired_fd = -1;          // closed at the next reopen, after senders moved on
+static struct sockaddr_in tunnel_address;
+static pthread_mutex_t tunnel_lock = PTHREAD_MUTEX_INITIALIZER;
+static std::atomic<bool> tunnel_reopen_wanted(false);
+
+static std::atomic<unsigned long> tunnel_tx(0), tunnel_rx(0), tunnel_tx_errors(0), tunnel_reopens(0), tunnel_acks(0);
+static std::atomic<int> tunnel_last_errno(0);
+static std::atomic<double> tunnel_last_rx(0);
+
+static double tunnel_now(void) {
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+static int tunnel_open_socket(void) {
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd < 0)
+		return -1;
+	struct timeval tv = { 1, 0 };           // recv wakes every second to notice a reopen
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	if (connect(fd, (struct sockaddr *)&tunnel_address, sizeof(tunnel_address)) < 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+static void tunnel_reopen(const char *reason) {
+	pthread_mutex_lock(&tunnel_lock);
+	int fd = tunnel_open_socket();
+	if (fd < 0) {
+		tunnel_last_errno = errno;
+		NSLog(@"PSTunnel: reopen (%s) failed: %s", reason, strerror(errno));
+		pthread_mutex_unlock(&tunnel_lock);
+		return;
+	}
+	if (tunnel_retired_fd >= 0)
+		close(tunnel_retired_fd);
+	tunnel_retired_fd = tunnel_fd.exchange(fd);
+	tunnel_reopens++;
+	tunnel_last_rx = tunnel_now();          // give the new socket a full grace period
+	pthread_mutex_unlock(&tunnel_lock);
+	NSLog(@"PSTunnel: socket reopened (%s)", reason);
+	send(fd, "PSTUN1", 6, 0);
+}
+
+static bool tunnel_network_error(int e) {
+	return e == ENETDOWN || e == ENETUNREACH || e == EHOSTUNREACH || e == EADDRNOTAVAIL ||
+		e == ENOTCONN || e == EPIPE || e == EBADF || e == ECONNRESET || e == ENOBUFS;
+}
+
+static void tunnel_send(const void *data, size_t length) {
+	if (send(tunnel_fd, data, length, 0) < 0) {
+		int e = errno;
+		tunnel_tx_errors++;
+		tunnel_last_errno = e;
+		if (tunnel_network_error(e))
+			tunnel_reopen_wanted = true;    // the hello thread reopens, not the emulator thread
+	} else {
+		tunnel_tx++;
+	}
+}
 
 static void *tunnelReceiveLoop(void *) {
 	uint8 buffer[2048];
 	for (;;) {
 		ssize_t n = recv(tunnel_fd, buffer, sizeof(buffer), 0);
-		if (n < 0) {               // e.g. ECONNREFUSED while the bridge is not running
-			usleep(200000);
+		if (n < 0) {               // timeout, or ECONNREFUSED while the bridge is not running
+			if (errno != EAGAIN && errno != EWOULDBLOCK) {
+				tunnel_last_errno = errno;
+				usleep(200000);
+			}
 			continue;
 		}
+		tunnel_last_rx = tunnel_now();
 		if (n < 14) {
+			tunnel_acks++;
 			continue;
 		}
+		tunnel_rx++;
 		@autoreleasepool {
 			objc_bonjourReceiveData([NSData dataWithBytes:buffer length:(NSUInteger)n]);
 		}
@@ -74,8 +152,15 @@ static void *tunnelReceiveLoop(void *) {
 
 static void *tunnelHelloLoop(void *) {
 	for (;;) {
-		send(tunnel_fd, "PSTUN1", 6, 0);
-		sleep(5);
+		tunnel_send("PSTUN1", 6);
+		for (int i = 0; i < 5; i++) {
+			sleep(1);
+			if (tunnel_reopen_wanted.exchange(false)) {
+				tunnel_reopen("network error or app active again");
+			} else if (tunnel_now() - tunnel_last_rx > 15) {
+				tunnel_reopen("no echo from the bridge for 15 s");
+			}
+		}
 	}
 	return NULL;
 }
@@ -97,30 +182,46 @@ BOOL objc_tunnelActive(void) {
 				[parts addObject:part];
 			}
 		}
-		struct sockaddr_in address = {};
-		address.sin_family = AF_INET;
-		address.sin_port = htons(parts.count > 1 ? (uint16_t)[parts[1] intValue] : 9200);
-		if (parts.count == 0 || inet_pton(AF_INET, [parts[0] UTF8String], &address.sin_addr) != 1) {
+		memset(&tunnel_address, 0, sizeof(tunnel_address));
+		tunnel_address.sin_family = AF_INET;
+		tunnel_address.sin_port = htons(parts.count > 1 ? (uint16_t)[parts[1] intValue] : 9200);
+		if (parts.count == 0 || inet_pton(AF_INET, [parts[0] UTF8String], &tunnel_address.sin_addr) != 1) {
 			NSLog(@"PSTunnel: tunnel.txt unreadable: %@", config);
 			return;
 		}
-		int fd = socket(AF_INET, SOCK_DGRAM, 0);
-		if (fd < 0 || connect(fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
+		int fd = tunnel_open_socket();
+		if (fd < 0) {
 			NSLog(@"PSTunnel: socket failed: %s", strerror(errno));
 			return;
 		}
 		tunnel_fd = fd;
+		tunnel_last_rx = tunnel_now();
 		pthread_t receiver, hello;
 		pthread_create(&receiver, NULL, tunnelReceiveLoop, NULL);
 		pthread_create(&hello, NULL, tunnelHelloLoop, NULL);
-		NSLog(@"PSTunnel: frames go to %@ port %d", parts[0], ntohs(address.sin_port));
+		[NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+														object:nil queue:nil usingBlock:^(NSNotification *) {
+			tunnel_reopen_wanted = true;
+		}];
+		NSLog(@"PSTunnel: frames go to %@ port %d", parts[0], ntohs(tunnel_address.sin_port));
 	});
 	return tunnel_fd >= 0;
 }
 
+// One line of tunnel counters, for diagnostics (PocketBasilisk's control port: NET).
+extern "C" int pb_tunnel_stats(char *buffer, size_t size) {
+	if (tunnel_fd < 0)
+		return snprintf(buffer, size, "tunnel off (no tunnel.txt)");
+	return snprintf(buffer, size, "tx %lu rx %lu echoes %lu tx-errors %lu last-errno %d (%s) "
+		"last-rx %.1fs ago reopens %lu",
+		tunnel_tx.load(), tunnel_rx.load(), tunnel_acks.load(), tunnel_tx_errors.load(),
+		tunnel_last_errno.load(), strerror(tunnel_last_errno.load()),
+		tunnel_now() - tunnel_last_rx.load(), tunnel_reopens.load());
+}
+
 void objc_bonjourSendData(uint8 *rawData, int length) {
 	if (objc_tunnelActive()) {
-		send(tunnel_fd, rawData, (size_t)length, 0);
+		tunnel_send(rawData, (size_t)length);
 		return;
 	}
 	NSData *data = [NSData dataWithBytesNoCopy:rawData length:length freeWhenDone:NO]; // MALLOC??
