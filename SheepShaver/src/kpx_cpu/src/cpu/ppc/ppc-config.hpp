@@ -44,8 +44,12 @@
  *		exception bits. This is slower and not fully correct yet.
  **/
 
+// On: Mac OS's number-to-text conversion relies on FPSCR[XX/FI/FR]. With them
+// never set, every decimal string (StdCLib printf, Visual FoxPro STR() and N
+// fields) was off in its last digit. FP arithmetic then runs in the
+// interpreter instead of native JIT code.
 #ifndef PPC_ENABLE_FPU_EXCEPTIONS
-#define PPC_ENABLE_FPU_EXCEPTIONS 0
+#define PPC_ENABLE_FPU_EXCEPTIONS 1
 #endif
 
 
