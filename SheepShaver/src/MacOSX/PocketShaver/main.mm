@@ -195,10 +195,21 @@ static void install_catalyst_menu(void)
 int main(int argc, char * argv[]) {
 	/* If PS_STDIO_FILE is set, redirect stdout and stderr to that file so
 	 * diagnostics survive launches without an attached console. */
-	if (const char *stdio_path = getenv("PS_STDIO_FILE")) {
+	if (const char *stdio_env = getenv("PS_STDIO_FILE")) {
+		/* A relative path is taken from the app's home (e.g. "Documents/stdio-log.txt"):
+		 * the host that launches the app does not know the container path. */
+		char stdio_buf[1024];
+		const char *stdio_path = stdio_env;
+		if (stdio_env[0] != '/') {
+			snprintf(stdio_buf, sizeof(stdio_buf), "%s/%s", NSHomeDirectory().UTF8String, stdio_env);
+			stdio_path = stdio_buf;
+		}
 		if (freopen(stdio_path, "a", stderr)) setvbuf(stderr, NULL, _IONBF, 0);
 		if (freopen(stdio_path, "a", stdout)) setvbuf(stdout, NULL, _IOLBF, 0);
-		fprintf(stderr, "--- PS_STDIO_FILE capture started ---\n");
+		time_t stdio_now = time(NULL);
+		char stdio_stamp[32];
+		strftime(stdio_stamp, sizeof(stdio_stamp), "%Y-%m-%d %H:%M:%S", localtime(&stdio_now));
+		fprintf(stderr, "--- PS_STDIO_FILE capture started %s pid %d ---\n", stdio_stamp, (int)getpid());
 	}
 	/* Must run before the emulator core or Swift touches any files. */
 #if TARGET_OS_MACCATALYST
