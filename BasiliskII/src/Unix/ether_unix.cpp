@@ -713,9 +713,13 @@ void EtherIRQ(void)
 	D(bug("EtherIRQ\n"));
 	num_ether_irq++;
 
-	OTEnterInterrupt();
-	ether_do_interrupt();
-	OTLeaveInterrupt();
+	// A packet that arrives while Mac OS restarts must not reach the driver:
+	// its code and Open Transport's are gone until InitStreamModule runs again.
+	if (ether_driver_opened) {
+		OTEnterInterrupt();
+		ether_do_interrupt();
+		OTLeaveInterrupt();
+	}
 
 	// Acknowledge interrupt to reception thread
 	D(bug(" EtherIRQ done\n"));
@@ -797,6 +801,10 @@ void EtherInterrupt(void)
 void ether_reset(void)
 {
 	net_protocols.clear();
+#ifdef SHEEPSHAVER
+	// Mac OS restarts: take no packets until the driver is set up again
+	ready_to_receive = false;
+#endif
 }
 
 
@@ -1114,7 +1122,7 @@ static void *receive_func(void *arg)
 }
 
 void receive_rawdata_func(unsigned char *data, int length) {
-    if (!ready_to_receive) {
+    if (!ready_to_receive || !ether_driver_opened) {
         printf("- rejected package\n");
         return;
     }

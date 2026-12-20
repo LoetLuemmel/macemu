@@ -325,6 +325,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			TimerReset();
 			MacOSUtilReset();
 			EtherResetCachedAllocation();
+			EtherDriverReset();
 			ether_reset();
 			AudioReset();
 #ifdef USE_SDL_AUDIO

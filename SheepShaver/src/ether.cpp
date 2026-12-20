@@ -451,6 +451,21 @@ static void TerminateStreamModuleImpl(void)
 	ether_driver_opened = false;
 }
 
+/*
+ *  Mac OS restarts (Special > Restart): the driver, its streams and the
+ *  Open Transport functions it imported are gone with the old Mac OS, so
+ *  forget them. InitStreamModule() imports them again when the new Mac OS
+ *  loads the driver; until then no packet may be dispatched.
+ */
+
+void EtherDriverReset(void)
+{
+	ether_driver_opened = false;
+#ifndef USE_ETHER_FULL_DRIVER
+	dlpi_stream_list = NULL;
+#endif
+}
+
 void TerminateStreamModule(void)
 {
 	// Common termination code
