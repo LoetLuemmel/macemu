@@ -63,6 +63,12 @@ static bool speaker_mute = false;
 static bool host_output_wanted = true;				// User setting "Audio enabled"
 static bool mute_in_silent_mode = false;			// User setting "Mute in silent mode"
 static bool host_device_open = false;				// SDL device open (vs. silent sink running)
+// iOS: no host device while the app is not active. An app that dies (crash, swiped away
+// in the app switcher) while its audio queue is playing crashed iOS's audio daemon
+// (audiomxd, "client provided bogus AudioBufferList"), and a hung audiomxd took
+// SpringBoard or the whole iPad with it. Inactive, the guest keeps a silent sink.
+static bool app_active = true;
+static bool audio_initialized = false;
 static SDL_Thread *silent_sink_thread = NULL;
 static SDL_atomic_t silent_sink_quit;
 static int audio_block_bytes = 0;
@@ -212,7 +218,7 @@ static bool open_backend(void)
 #endif
 
 	host_device_open = false;
-	if (host_output_wanted) {
+	if (host_output_wanted && app_active) {
 		if (open_host_device(freq, format, channels, samples)) {
 			host_device_open = true;
 			return true;
@@ -281,6 +287,16 @@ void audio_set_host_output_enabled(bool enabled)
 	reopen_backend();
 }
 
+// iOS app lifecycle (PocketShaver main.mm): will resign active / did become active
+void audio_set_app_active(bool active)
+{
+	if (active == app_active)
+		return;
+	app_active = active;
+	if (audio_initialized && host_output_wanted)
+		reopen_backend();
+}
+
 void audio_set_mute_in_silent_mode(bool mute)
 {
 	if (mute == mute_in_silent_mode)
@@ -313,6 +329,7 @@ void AudioInit(void)
 #endif
 	// Open and initialize audio device
 	open_audio();
+	audio_initialized = true;
 }
 
 
@@ -329,6 +346,7 @@ void close_audio(void)
 void AudioExit(void)
 {
 	// Close audio device
+	audio_initialized = false;
 	close_audio();
 #ifdef BINCUE
 	ExitBinCue();
