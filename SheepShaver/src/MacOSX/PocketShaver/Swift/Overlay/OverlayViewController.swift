@@ -154,6 +154,19 @@ public class OverlayViewController: UIViewController {
 	private var sdlBaseTransform: CGAffineTransform = .identity
 	private var lastAppliedSDLTransform: CGAffineTransform = .identity
 	private var sdlOffsetTransform: CGAffineTransform = .identity
+
+	// Pinch zoom of the Mac screen: scale about the container's center, then a pan in
+	// screen points. Applied in front of the keyboard offset (sdlOffsetTransform).
+	private var zoomScale: CGFloat = 1
+	private var zoomTranslation: CGPoint = .zero
+	private static let maxZoomScale: CGFloat = 5
+	/// Below this a finished pinch snaps back to the whole screen.
+	private static let zoomSnapBackScale: CGFloat = 1.1
+
+	private var zoomTransform: CGAffineTransform {
+		CGAffineTransform(translationX: zoomTranslation.x, y: zoomTranslation.y)
+			.scaledBy(x: zoomScale, y: zoomScale)
+	}
 	private var laidOutSize: CGSize = .zero
 	private var informationPositionConstraint: NSLayoutConstraint?
 
@@ -405,6 +418,10 @@ public class OverlayViewController: UIViewController {
 			gestureInputView.set(state: state)
 			gamepadLayerView.isUserInteractionEnabled = true
 		case .showingKeyboard:
+			// No zoom while the keyboard is open (two fingers shift the screen then).
+			if zoomScale != 1 || zoomTranslation != .zero {
+				resetZoom()
+			}
 			_ = hiddenInputField.becomeFirstResponder()
 			transformAllGamepadLayoutViews(.init(translationX: 0, y: -view.bounds.size.height))
 			gestureInputView.set(state: state)
@@ -506,6 +523,26 @@ public class OverlayViewController: UIViewController {
 			)
 		}
 
+		gestureInputView.isZoomedIn = { [weak self] in
+			(self?.zoomScale ?? 1) > 1
+		}
+
+		gestureInputView.didBeginZoomGesture = { [weak self] in
+			guard let self else { return }
+			// The fingers were a pinch, not a click, steering or a swipe.
+			inputInteractionModel.cancelTwoFingerGestureForZoom()
+			dragInteractionModel.handleFinishTwoFingerGesture()
+			UIImpactFeedbackGenerator(style: .light).impactOccurred()
+		}
+
+		gestureInputView.reportZoomGesture = { [weak self] factor, from, to in
+			self?.handleZoomGesture(factor: factor, from: from, to: to)
+		}
+
+		gestureInputView.didEndZoomGesture = { [weak self] in
+			self?.finishZoomGesture()
+		}
+
 		gestureInputView.reportTwoFingerDragProgress = { [weak self] delta in
 			self?.dragInteractionModel.handleTwoFingerDragProgress(delta)
 		}
@@ -558,10 +595,58 @@ public class OverlayViewController: UIViewController {
 			transformedSDLView = sdlView
 			sdlBaseTransform = sdlView.transform
 		}
-		sdlView.transform = transform.concatenating(sdlBaseTransform)
+		let combined = zoomTransform.concatenating(transform)
+		sdlView.transform = combined.concatenating(sdlBaseTransform)
 		lastAppliedSDLTransform = sdlView.transform
 		sdlOffsetTransform = transform
-		view.transform = transform.inverted()
+		// The overlay (gamepad, keyboard bar, gestures) stays unzoomed and in place.
+		view.transform = combined.inverted()
+	}
+
+	// MARK: - Pinch zoom
+
+	private func handleZoomGesture(factor: CGFloat, from: CGPoint, to: CGPoint) {
+		let bounds = gestureInputView.bounds
+		let center = CGPoint(x: bounds.midX, y: bounds.midY)
+		let offset = CGPoint(x: sdlOffsetTransform.tx, y: sdlOffsetTransform.ty)
+
+		// The point of the Mac screen (relative to the container's center) under the
+		// fingers' previous midpoint stays under their new midpoint: pinching zooms
+		// about the fingers, moving them pans.
+		let contentX = (from.x - center.x - offset.x - zoomTranslation.x) / zoomScale
+		let contentY = (from.y - center.y - offset.y - zoomTranslation.y) / zoomScale
+		let newScale = min(Self.maxZoomScale, max(1, zoomScale * factor))
+		zoomTranslation = CGPoint(
+			x: to.x - center.x - offset.x - newScale * contentX,
+			y: to.y - center.y - offset.y - newScale * contentY
+		)
+		zoomScale = newScale
+		clampZoomTranslation()
+		transformSDLContainerView(sdlOffsetTransform)
+	}
+
+	/// Keeps the zoomed screen covering the view: no empty border can be panned in.
+	private func clampZoomTranslation() {
+		let bounds = gestureInputView.bounds
+		let maxX = (zoomScale - 1) * bounds.width / 2
+		let maxY = (zoomScale - 1) * bounds.height / 2
+		zoomTranslation.x = min(maxX, max(-maxX, zoomTranslation.x))
+		zoomTranslation.y = min(maxY, max(-maxY, zoomTranslation.y))
+	}
+
+	private func finishZoomGesture() {
+		guard zoomScale < Self.zoomSnapBackScale, zoomScale != 1 || zoomTranslation != .zero else {
+			return
+		}
+		UIView.animate(withDuration: 0.2) {
+			self.resetZoom()
+		}
+	}
+
+	private func resetZoom() {
+		zoomScale = 1
+		zoomTranslation = .zero
+		transformSDLContainerView(sdlOffsetTransform)
 	}
 
 	public override func viewDidLayoutSubviews() {
@@ -580,7 +665,12 @@ public class OverlayViewController: UIViewController {
 				transformSDLContainerView(offset)
 			}
 		}
+		gestureInputView.sdlCoordinateView = view.superview
 		guard laidOutSize != view.bounds.size else { return }
+		if laidOutSize != .zero, zoomScale != 1 {
+			// New screen size (rotation, Stage Manager): start unzoomed.
+			resetZoom()
+		}
 		if laidOutSize != .zero, !Self.hideGamepad {
 			rebuildGamepadLayerViews()
 		}

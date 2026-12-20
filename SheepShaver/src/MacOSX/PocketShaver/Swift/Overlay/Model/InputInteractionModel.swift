@@ -291,7 +291,17 @@ class InputInteractionModel {
 
 	func handleFinishTwoFingerGesture() {
 		endSecondFingerClickIfEligible(mustPerformClick: true)
+		finishSecondFingerDragIfNeeded()
+	}
 
+	/// The two fingers turned out to be a pinch: undo the second-finger click (a press
+	/// already sent is released, none is added) and any second-finger drag.
+	func cancelTwoFingerGestureForZoom() {
+		endSecondFingerClickIfEligible(mustPerformClick: false)
+		finishSecondFingerDragIfNeeded()
+	}
+
+	private func finishSecondFingerDragIfNeeded() {
 		if isSecondFingerDragging {
 			isSecondFingerDragging = false
 
