@@ -192,6 +192,8 @@ static void install_catalyst_menu(void)
 
 
 // Because main is #defined as SDL_main, this function is actually SDL_main. This gets called from -[SDLUIKitDelegate postFinishLaunch].
+extern void audio_set_app_active(bool active);	// SDL/audio_sdl.cpp
+
 int main(int argc, char * argv[]) {
 	/* If PS_STDIO_FILE is set, redirect stdout and stderr to that file so
 	 * diagnostics survive launches without an attached console. */
@@ -207,6 +209,20 @@ int main(int argc, char * argv[]) {
 	/* Install before SDL's run loop starts so the first didEnterBackground
 	 * isn't missed. */
 	[GfxAccelBackgroundLifecycleObserver.shared install];
+
+#if !TARGET_OS_MACCATALYST
+	/* No host sound device while the app is not active (SDL/audio_sdl.cpp):
+	 * an app that died with its audio queue playing crashed audiomxd. */
+	{
+		NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+		[nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil
+					usingBlock:^(NSNotification *) { audio_set_app_active(false); }];
+		[nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil
+					usingBlock:^(NSNotification *) { audio_set_app_active(true); }];
+		[nc addObserverForName:UIApplicationWillTerminateNotification object:nil queue:nil
+					usingBlock:^(NSNotification *) { audio_set_app_active(false); }];
+	}
+#endif
 
 	/* The C shim only flags an eviction; the next SubmitFrame performs it. */
 	[GfxAccelMemoryWarningObserver.shared install];
