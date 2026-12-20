@@ -643,6 +643,28 @@ void powerpc_cpu::record_fpscr(int exceptions)
 }
 
 /**
+ *	Record FPSCR[FI] and FPSCR[FR] (not sticky: every FP result instruction sets both)
+ *
+ *		FI: the result was inexact. FR: it was rounded up in magnitude, which is
+ *		the case when it differs from the result rounded toward zero. Mac OS's
+ *		number-to-text conversion (and programs like Visual FoxPro using it) read
+ *		these bits; with both always 0 every decimal string came out one off in
+ *		its last digit.
+ **/
+
+void powerpc_cpu::record_fpscr_fi_fr(bool inexact, bool rounded_up)
+{
+#if PPC_ENABLE_FPU_EXCEPTIONS
+	uint32 f = fpscr() & ~(FPSCR_FI_field::mask() | FPSCR_FR_field::mask());
+	if (inexact)
+		f |= FPSCR_FI_field::mask();
+	if (rounded_up)
+		f |= FPSCR_FR_field::mask();
+	fpscr() = f;
+#endif
+}
+
+/**
  *	Floating-point arithmetics
  *
  *		FP		Floating Point type
@@ -679,8 +701,20 @@ void powerpc_cpu::execute_fp_arith(uint32 opcode)
 #if PPC_ENABLE_FPU_EXCEPTIONS
 		febarrier();
 		int raised = fetestexcept(FE_ALL_EXCEPT);
-		if (raised & FE_INEXACT)
+		bool rounded_up = false;
+		if (raised & FE_INEXACT) {
 			exceptions |= FPSCR_XX_field::mask();
+			// Same operation rounded toward zero: a different result means the
+			// real one was rounded up in magnitude. Volatile keeps the compiler
+			// from reusing the first result across the rounding-mode change.
+			volatile double va = a, vb = b, vc = c;
+			const int old_round = fegetround();
+			fesetround(FE_TOWARDZERO);
+			volatile FP dz = op_apply<double, OP, RA, RB, RC>::apply(va, vb, vc);
+			fesetround(old_round);
+			rounded_up = (d != dz);
+			feclearexcept(FE_ALL_EXCEPT);
+		}
 		if (raised & FE_DIVBYZERO)
 			exceptions |= FPSCR_ZX_field::mask();
 		if (raised & FE_UNDERFLOW)
@@ -688,6 +722,7 @@ void powerpc_cpu::execute_fp_arith(uint32 opcode)
 		if (raised & FE_OVERFLOW)
 			exceptions |= FPSCR_OX_field::mask();
 		record_fpscr(exceptions);
+		record_fpscr_fi_fr(raised & FE_INEXACT, rounded_up);
 #endif
 
 		// FPSCR[FPRF] is set to the class and sign of the result
@@ -1066,9 +1101,19 @@ void powerpc_cpu::execute_fp_int_convert(uint32 opcode)
 	int raised = fetestexcept(FE_ALL_EXCEPT);
 	if (raised & FE_UNDERFLOW)
 		exceptions |= FPSCR_UX_field::mask();
-	if (raised & FE_INEXACT)
+	// lrint may not raise inexact on every libm: decide from the value itself
+	bool inexact = false, rounded_up = false;
+	if (b >= -(double)0x80000000 && b <= (double)0x7fffffff) {
+		const double r = (double)(int32)d.j;	// d.j is 64 bits wide: take the signed word
+		inexact = (r != b);
+		rounded_up = inexact && fabs(r) > fabs(b);
+	}
+	else if (!is_NaN(b) && !isinf(b))
+		exceptions |= FPSCR_VXCVI_field::mask();	// finite but out of the int32 range
+	if (inexact)
 		exceptions |= FPSCR_XX_field::mask();
 	record_fpscr(exceptions);
+	record_fpscr_fi_fr(inexact, rounded_up);
 #endif
 
 	// Set CR1 (FX, FEX, VX, VOX) if instruction has Rc set
@@ -1152,6 +1197,7 @@ void powerpc_cpu::execute_fp_round(uint32 opcode)
 	if (raised & FE_INEXACT)
 		exceptions |= FPSCR_XX_field::mask();
 	record_fpscr(exceptions);
+	record_fpscr_fi_fr(raised & FE_INEXACT, (raised & FE_INEXACT) && fabs((double)d) > fabs(b));
 #endif
 
 	// FPSCR[FPRF] is set to the class and sign of the result

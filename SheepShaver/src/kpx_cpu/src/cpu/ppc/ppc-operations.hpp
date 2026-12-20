@@ -137,8 +137,15 @@ DEFINE_OP3(fmsub, double, mathlib_fmsub(x, y, z));
 DEFINE_OP2(fmul, double, x * y);
 DEFINE_OP1(fnabs, double, -fabs(x));
 DEFINE_OP1(fneg, double, -x);
-DEFINE_OP3(fnmadd, double, -mathlib_fmadd(x, y, z));
-DEFINE_OP3(fnmsub, double, -mathlib_fmsub(x, y, z));
+// PowerPC rounds the fused result, then negates. Written as -fma(), clang on arm64
+// fuses the negation into FNMADD/FNMSUB, which negate before rounding: off by one
+// ulp under the +inf/-inf rounding modes. The volatile forces the rounding first.
+static inline double ppc_negate_rounded(double x) {
+	volatile double rounded = x;
+	return -rounded;
+}
+DEFINE_OP3(fnmadd, double, ppc_negate_rounded(mathlib_fmadd(x, y, z)));
+DEFINE_OP3(fnmsub, double, ppc_negate_rounded(mathlib_fmsub(x, y, z)));
 DEFINE_OP3(fnmadds, double, -(float)mathlib_fmadd(x, y, z));
 DEFINE_OP3(fnmsubs, double, -(float)mathlib_fmsub(x, y, z));
 DEFINE_OP2(fsub, double, x - y);
