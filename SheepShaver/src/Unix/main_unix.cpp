@@ -809,6 +809,10 @@ static void gui_activate (GtkApplication *app)
 #endif
 #endif
 
+#if TARGET_OS_IPHONE
+void ps_start_control_port(void);	// ps_control.mm
+#endif
+
 extern "C" {
 #if TARGET_OS_IPHONE
 int main_ios(int argc, char* argv[])
@@ -1202,6 +1206,7 @@ int main(int argc, char *argv[])
 	
 #if TARGET_OS_IPHONE
 	objc_initOverlayViewController();
+	ps_start_control_port();	// host-side keys and clicks, ps_control.mm
 #endif
 	
 	// Clear caches (as we loaded and patched code) and write protect ROM
