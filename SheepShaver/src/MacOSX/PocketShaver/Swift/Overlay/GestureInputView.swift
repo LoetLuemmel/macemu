@@ -231,11 +231,19 @@ class GestureInputView: UIView {
 		state == .normal || state == .showingGamepad
 	}
 
+	/// Landing fingers are held back in every state but gamepad editing, the open keyboard
+	/// included: there a three-finger swipe closes the keyboard, and without the hold its
+	/// first finger clicked the Mac where it landed (taking the focus from the window one
+	/// was typing into). Only zooming needs zoomAllowed.
+	private var holdAllowed: Bool {
+		state != .editingGamepad
+	}
+
 	private func shouldHold(_ touches: Set<UITouch>) -> Bool {
 #if targetEnvironment(macCatalyst)
 		return false
 #else
-		guard zoomAllowed else { return false }
+		guard holdAllowed else { return false }
 		// Only plain finger touches that SDL turns into a mouse press. In steering
 		// (hover) and relative mode the first finger only moves the cursor.
 		guard touches.count == 1,
@@ -382,7 +390,7 @@ class GestureInputView: UIView {
 #if targetEnvironment(macCatalyst)
 		return false
 #else
-		return zoomAllowed && touches.allSatisfy { $0.type == .direct } && !objc_ADBHoversOnMouseDown()
+		return holdAllowed && touches.allSatisfy { $0.type == .direct } && !objc_ADBHoversOnMouseDown()
 #endif
 	}
 
