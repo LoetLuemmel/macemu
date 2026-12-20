@@ -246,18 +246,22 @@ class InputInteractionModel {
 			press(stroke)
 			return
 		}
+		// The key is held for keyHoldTime, so the guest sees the press
+		// (before, down and up arrived in the same instant).
 		if hiddenInputFieldOutput.withShift {
 			handle(SDLKey.shift, isDown: true)
-			DispatchQueue.main.asyncAfter(deadline: .now() + 0.005) { [weak self] in
+			DispatchQueue.main.asyncAfter(deadline: .now() + Self.modifierLeadTime) { [weak self] in
 				self?.handle(hiddenInputFieldOutput.key, isDown: true)
 			}
-			DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in
-				self?.handle(SDLKey.shift, isDown: false)
+			DispatchQueue.main.asyncAfter(deadline: .now() + Self.modifierLeadTime + Self.keyHoldTime) { [weak self] in
 				self?.handle(hiddenInputFieldOutput.key, isDown: false)
+			}
+			DispatchQueue.main.asyncAfter(deadline: .now() + 2 * Self.modifierLeadTime + Self.keyHoldTime - 0.005) { [weak self] in
+				self?.handle(SDLKey.shift, isDown: false)
 			}
 		} else {
 			handle(hiddenInputFieldOutput.key, isDown: true)
-			DispatchQueue.main.asyncAfter(deadline: .now() + 0.005) { [weak self] in
+			DispatchQueue.main.asyncAfter(deadline: .now() + Self.keyHoldTime) { [weak self] in
 				self?.handle(hiddenInputFieldOutput.key, isDown: false)
 			}
 		}
@@ -269,14 +273,21 @@ class InputInteractionModel {
 		if stroke.shift { modifiers.append(SDLKey.shift.enValue) }
 		if stroke.option { modifiers.append(SDLKey.alt.enValue) }
 		modifiers.forEach { objc_ADBKeyDown($0) }
-		DispatchQueue.main.asyncAfter(deadline: .now() + 0.005) {
+		DispatchQueue.main.asyncAfter(deadline: .now() + Self.modifierLeadTime) {
 			objc_ADBKeyDown(stroke.code)
 		}
-		DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) {
+		DispatchQueue.main.asyncAfter(deadline: .now() + Self.modifierLeadTime + Self.keyHoldTime) {
 			objc_ADBKeyUp(stroke.code)
+		}
+		DispatchQueue.main.asyncAfter(deadline: .now() + 2 * Self.modifierLeadTime + Self.keyHoldTime - 0.005) {
 			modifiers.reversed().forEach { objc_ADBKeyUp($0) }
 		}
 	}
+
+	/// How long a typed key is held down.
+	static let keyHoldTime: TimeInterval = 0.03
+	/// Shift/Option go down this long before the key.
+	static let modifierLeadTime: TimeInterval = 0.01
 
 	func beginSecondFingerClickIfEligible() {
 		if isRelativeMouseModeEnabled {
