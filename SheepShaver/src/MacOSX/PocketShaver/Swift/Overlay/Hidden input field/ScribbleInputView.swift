@@ -44,6 +44,12 @@ final class ScribbleTextField: UITextField {
 	}
 
 	required init?(coder: NSCoder) { fatalError() }
+
+	// What is typed goes to the guest and the text here is reset behind UIKit's back, so there is
+	// nothing to undo. iPadOS still offered it: a three-finger swipe replayed a typing step against
+	// text that was no longer there, and the exception (out of range) ended the app.
+	override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+	override var undoManager: UndoManager? { nil }
 }
 
 // SCRIBBLE-PURE-BEGIN (Foundation only: replayed on a Mac by scribble-tests/run.sh)
